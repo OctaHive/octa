@@ -1,3 +1,20 @@
+## 0.11.0 - 2026-11-29
+
+### Added
+
+- Retain the full sanitized Codex command invocation alongside its started/completed operation events so authorized operator consoles can show which command is running or failed, including multi-line scripts.
+
+### Fixed
+
+- Replace anonymous command-start progress with the detailed command event instead of emitting duplicate status entries.
+- Preserve public command boundaries for silent steps while removing their private invocation text and message identity.
+
+### Compatibility
+
+- Private command text uses the existing optional `progress.message_id` and `progress.message` fields. Public operation observations remain unchanged and contain no command arguments or output.
+- Known secret values are removed before command normalization and retention. Older events without invocation text keep their generic presentation.
+- Event schema v5, runner protocol 3, plugin protocol 2 and supported Codex CLI 0.161.0 remain unchanged.
+
 ## 0.10.0 - 2026-11-23
 
 ### Added
