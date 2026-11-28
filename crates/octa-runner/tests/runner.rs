@@ -1089,7 +1089,7 @@ fn cancel_stops_an_active_command() {
 }
 
 #[test]
-fn codex_operations_reach_the_original_runner_stream_without_private_metadata() {
+fn codex_operations_separate_private_command_history_from_public_observations() {
   let workspace = TempDir::new().unwrap();
   let plugins = workspace.path().join("public-plugins");
   fs::create_dir(&plugins).unwrap();
@@ -1190,7 +1190,16 @@ fn codex_operations_reach_the_original_runner_stream_without_private_metadata() 
     fs::read(workspace.path().join("out/observed.txt")).unwrap(),
     b"protected-file-content"
   );
-  let safe = serde_json::to_string(&observations).unwrap();
+  assert_eq!(
+    observations[0]["data"]["progress"]["message"], "private-command-arguments",
+    "authorized operator history must retain the sanitized command"
+  );
+  assert!(observations[0]["data"]["progress"]["message_id"].is_string());
+  let public = observations
+    .iter()
+    .map(|event| &event["data"]["progress"]["observation"])
+    .collect::<Vec<_>>();
+  let safe = serde_json::to_string(&public).unwrap();
   for forbidden in [
     "private-prompt-canary",
     "private-command-arguments",
