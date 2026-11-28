@@ -1252,3 +1252,51 @@ async fn model_discovery_deadline_includes_runtime_qualification_and_reaps_the_r
     "qualification and discovery exceeded the single deadline: {elapsed:?}"
   );
 }
+
+#[tokio::test]
+async fn command_activity_retains_sanitized_invocations_without_expanding_public_facts() {
+  let workspace = tempfile::tempdir().unwrap();
+  let fixture_directory = tempfile::tempdir().unwrap();
+  let fixture = configured_process_fixture(fixture_directory.path(), "private-command-activity");
+  let (manager, name) = plugin_manager_with_codex(workspace.path(), fixture);
+  manager.start_plugin(&name).await.unwrap();
+  let client = manager.get_client("codex").await.unwrap();
+  let mut request = lifecycle_request(workspace.path());
+  request
+    .vars
+    .insert("credential".to_owned(), json!("fixture-command-secret"));
+  request.secret_vars.push("credential".to_owned());
+  let mut execution = client.start_execution(request, CancellationToken::new()).await.unwrap();
+  tokio::time::sleep(Duration::from_millis(100)).await;
+  let responses = receive_through_terminal(&mut execution).await;
+  let operations = responses
+    .iter()
+    .filter_map(|response| match response {
+      PluginResponse::Progress { progress, .. } if progress.observation.is_some() => Some(progress),
+      _ => None,
+    })
+    .collect::<Vec<_>>();
+  assert_eq!(operations.len(), 2);
+  assert!(
+    !responses.iter().any(|response| matches!(response,
+    PluginResponse::Progress { progress, .. } if progress.message == "Codex is running a command")),
+    "one reported start must not add an anonymous duplicate status"
+  );
+  for progress in &operations {
+    assert_eq!(progress.message, "pnpm test --token=*****\nnode scripts/check.mjs");
+    assert_eq!(progress.message_id.as_ref().unwrap().len(), 64);
+    let public = serde_json::to_string(progress.observation.as_ref().unwrap()).unwrap();
+    for private in ["pnpm", "token", "fixture-command-secret", "protected-output-canary"] {
+      assert!(!public.contains(private));
+    }
+  }
+  assert_ne!(operations[0].message_id, operations[1].message_id);
+  assert_eq!(
+    operations[0].observation.as_ref().unwrap().operation_id,
+    operations[1].observation.as_ref().unwrap().operation_id
+  );
+  assert!(!serde_json::to_string(&responses)
+    .unwrap()
+    .contains("fixture-command-secret"));
+  assert!(manager.shutdown_all().await.into_iter().all(|result| result.is_ok()));
+}

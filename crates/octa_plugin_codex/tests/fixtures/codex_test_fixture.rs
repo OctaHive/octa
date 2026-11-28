@@ -173,6 +173,23 @@ fn main() {
       std::fs::write(executable.with_extension("settings-verified"), b"verified").unwrap();
       emit_event(r#"{"type":"turn.completed","message":"done"}"#);
     },
+    "private-command-activity" => {
+      for phase in ["item.started", "item.completed"] {
+        emit_event(
+          &serde_json::json!({
+            "type": phase,
+            "item": {
+              "id": "operator-command", "type": "command_execution",
+              "command": "pnpm test --token=fixture-command-secret\nnode scripts/check.mjs",
+              "status": "failed", "exit_code": 17,
+              "aggregated_output": "protected-output-canary"
+            }
+          })
+          .to_string(),
+        );
+      }
+      emit_event(r#"{"type":"turn.completed","message":"done"}"#);
+    },
     "public-operations" => {
       emit_event(
         r#"{"type":"item.started","item":{"id":"cmd-1","type":"command_execution","command":"private-command-arguments"}}"#,

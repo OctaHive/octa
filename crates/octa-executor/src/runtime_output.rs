@@ -198,11 +198,21 @@ impl RuntimeOutput {
     }
   }
 
-  pub(crate) async fn progress(&self, command_id: &str, progress: ProgressUpdate) -> io::Result<()> {
-    // Model text has the same disclosure policy as its legacy stdout copy.
-    // Ordinary status/operation metadata still works for silent steps.
+  pub(crate) async fn progress(&self, command_id: &str, mut progress: ProgressUpdate) -> io::Result<()> {
+    // Private activity text follows stdout silence. Keep independently reported
+    // public boundaries, stripping all accompanying private presentation fields.
     if progress.message_id.is_some() && self.silence.hides_stdout() {
-      return Ok(());
+      if progress.observation.is_none() {
+        return Ok(());
+      }
+      progress = ProgressUpdate {
+        message_id: None,
+        observation: progress.observation,
+        message: "Reported operation".to_owned(),
+        current: None,
+        total: None,
+        unit: None,
+      };
     }
     self
       .console
@@ -480,6 +490,40 @@ mod tests {
       .unwrap();
     console.drain().await.unwrap();
     assert!(records.records.lock().unwrap().is_empty());
+  }
+
+  #[tokio::test]
+  async fn silent_commands_retain_public_boundaries_without_private_invocation_text() {
+    let records = Recording::default();
+    let console = Arc::new(Console::new(records.clone()));
+    let target = RuntimeOutput::with_silence(console.clone(), 1, None, Silence::Stdout);
+    target
+      .progress(
+        "command",
+        ProgressUpdate {
+          message_id: Some("a".repeat(64).into_boxed_str()),
+          observation: Some(
+            serde_json::from_value(serde_json::json!({
+              "operation_id": "b".repeat(64), "phase": "started", "observed_at_unix_ms": 1000,
+              "operation": { "kind": "command", "exit_code": null, "failed": null }
+            }))
+            .unwrap(),
+          ),
+          message: "python -c 'private invocation canary'".into(),
+          current: None,
+          total: None,
+          unit: None,
+        },
+      )
+      .await
+      .unwrap();
+    console.drain().await.unwrap();
+    let recorded = records.records.lock().unwrap();
+    assert!(matches!(recorded.as_slice(),
+      [ConsoleRecord::Execution(ExecutionEvent::Progress { progress, .. })]
+        if progress.message_id.is_none() && progress.message == "Reported operation"
+          && serde_json::to_value(&progress.observation).unwrap()["phase"] == "started"
+    ));
   }
 
   #[tokio::test]

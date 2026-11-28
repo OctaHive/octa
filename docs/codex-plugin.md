@@ -349,3 +349,22 @@ At most 16 distinct additional writable directories are accepted. Codex receives
 approval policy preserved. The task filesystem/mount policy remains the outer
 permission boundary. Do not select a read-only parent as the native working
 directory. Advertised capability: `codex.execution-workspace.v1`.
+
+### Private command activity
+
+For a command boundary with a reported nonempty `item.command`, the adapter
+retains its sanitized text in the enclosing `progress.message`, with a distinct
+`message_id` per reported boundary. `progress.observation` remains unchanged and
+contains no invocation text or output. The detailed start replaces the anonymous
+"Codex is running a command" progress message, avoiding duplicate start entries.
+Missing or malformed invocation text keeps the generic boundary; no command is
+inferred from stdout, a transcript or another item. Commands are bounded to
+64 KiB of UTF-8 text with an explicit truncation marker, after secret sanitization.
+
+This is private execution content for independently authorized operator readers,
+not developer context, a public fact or test evidence. It can contain shell
+scripts, so downstream consumers must not promote it into public observations.
+Known secret variables are redacted before normalization and retention. A silent
+stdout policy removes the private text and its message identity while retaining
+the public boundary. No new plugin or runner protocol/schema version is needed;
+older events keep their generic presentation and cannot acquire missing text.

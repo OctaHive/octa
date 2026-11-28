@@ -148,6 +148,38 @@ def run_runner(
     assert any(event["data"].get("type") == "report_registered" for event in events)
 
 
+def run_private_command_activity(root: Path, runner: Path, plugins: Path, fixture: Path) -> list[dict]:
+    """Real runner events retain sanitized invocations without expanding public facts."""
+    secret = "fixture-command-secret"
+    workspace = prepare_workspace(root, "command-activity", secret)
+    codex = install_codex_fixture(fixture, root / "command-operator", "private-command-activity")
+    request = runner_request("command-activity", workspace, plugins, ["codex-run"], secrets_profile="secrets.yml")
+    completed = subprocess.run(
+        [runner], input=(json.dumps(request) + "\n").encode(), env=run_environment(plugins, codex),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=PROCESS_TIMEOUT_SECONDS,
+    )
+    assert_secret_absent(secret, {"runner wire": completed.stdout, "plugin stderr": completed.stderr})
+    assert completed.returncode == 0, "command activity runner did not complete"
+    messages = decode_messages(completed.stdout)
+    assert messages[-1]["type"] == "finished" and messages[-1]["status"] == "succeeded"
+    progress = [row["event"]["data"]["progress"] for row in messages
+                if row["type"] == "event" and row["event"]["data"].get("type") == "progress"]
+    commands = [row for row in progress if row.get("observation", {}).get("operation", {}).get("kind") == "command"]
+    assert len(commands) == 2, "missing or duplicate command boundaries"
+    assert [row["observation"]["phase"] for row in commands] == ["started", "completed"]
+    for row in commands:
+        assert row["message"] == "pnpm test --token=*****\nnode scripts/check.mjs", "command text was not retained"
+        assert len(row["message_id"]) == 64
+        public = json.dumps(row["observation"])
+        assert all(value not in public for value in ["pnpm", "token", "protected-output-canary"])
+    assert commands[0]["message_id"] != commands[1]["message_id"]
+    assert commands[0]["observation"]["operation_id"] == commands[1]["observation"]["operation_id"]
+    assert commands[1]["observation"]["operation"]["exit_code"] == 17
+    assert not any(row["message"] == "Codex is running a command" for row in progress)
+    assert_records_are_sanitized(workspace, secret)
+    return messages
+
+
 def assert_records_are_sanitized(workspace: Path, secret: str) -> None:
     """Validates every stable run record without exposing its bytes on failure."""
     files = record_files(workspace)
@@ -210,6 +242,8 @@ def main() -> None:
         assert_reference_files_contain_no_value(runner_workspace, secret)
         run_runner(runner, runner_workspace, plugins, environment, secret)
         assert_records_are_sanitized(runner_workspace, secret)
+
+        run_private_command_activity(root, runner, plugins, fixture)
 
 
 if __name__ == "__main__":

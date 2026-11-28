@@ -79,12 +79,31 @@ pub(crate) fn normalize_activity(
     _ => Ok(Vec::new()),
   }?;
   for observation in operation_observations(event) {
+    // Invocation text is private activity, not part of the public observation.
+    // Only copy the already sanitized harness value; never infer it from output.
+    let command = matches!(
+      observation.operation,
+      octa_runner_protocol::ObservedOperation::Command { .. }
+    )
+    .then(|| event.value().get("item")?.get("command")?.as_str())
+    .flatten()
+    .filter(|command| !command.trim().is_empty());
+    if command.is_some() && event.event_type() == "item.started" {
+      responses.clear(); // The detailed observation replaces the anonymous start.
+    }
     responses.push(PluginResponse::Progress {
       id: command_id.to_owned(),
       progress: ProgressUpdate {
-        message_id: None,
+        message_id: command.map(|_| {
+          blake3::hash(format!("{command_id}\0command\0{}", event.sequence()).as_bytes())
+            .to_hex()
+            .to_string()
+            .into_boxed_str()
+        }),
         observation: Some(observation),
-        message: "Reported operation".to_owned(),
+        message: command
+          .map(bounded_text)
+          .unwrap_or_else(|| "Reported operation".to_owned()),
         current: None,
         total: None,
         unit: None,

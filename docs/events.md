@@ -175,3 +175,9 @@ A message body remains private execution content. A message identity does not
 qualify prose as a public operation observation, test result or acceptance fact.
 This live history does not advertise the separate full ATIF capture capability,
 which requires its own qualified runtime source and coverage contract.
+
+`progress.message_id` also identifies sanitized private invocation text when the
+same record contains a command `progress.observation`. It has the same private
+content and stdout-silence policy as retained model text. Public operation
+projections consume only the observation, never the enclosing message. The
+observation keeps ordering/durability even when silence removes the message.
