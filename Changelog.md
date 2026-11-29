@@ -1,3 +1,9 @@
+## Unreleased
+
+### Fixed
+
+- Observe exited Codex processes even when Unix child-exit notifications are blocked or missed, so a finished process cannot keep a task waiting until its deadline.
+
 ## 0.11.0 - 2026-11-29
 
 ### Added

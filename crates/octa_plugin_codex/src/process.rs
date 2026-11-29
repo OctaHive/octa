@@ -19,6 +19,10 @@ use tokio_util::sync::CancellationToken;
 const PROBE_TERMINATION_TIMEOUT: Duration = Duration::from_secs(2);
 /// Bounds pipe collection after the owned process boundary has been closed.
 const PROBE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+/// Signals are wake-up hints, not durable evidence of a child's exit. Recheck
+/// waitid even when SIGCHLD is blocked, coalesced, or not delivered to Tokio.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const CHILD_EXIT_RECHECK_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Captured bytes from one bounded probe stream.
 pub(crate) enum CapturedStream {
@@ -271,7 +275,10 @@ impl ProcessTree {
           termination?;
           return status;
         }
-        self.child_events.recv().await;
+        tokio::select! {
+          _ = self.child_events.recv() => {},
+          _ = tokio::time::sleep(CHILD_EXIT_RECHECK_INTERVAL) => {},
+        }
       }
     }
 

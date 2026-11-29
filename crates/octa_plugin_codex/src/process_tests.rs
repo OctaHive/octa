@@ -72,11 +72,80 @@ fn wait_without_reaping_rejects_an_unknown_child() {
   assert!(signal_process_group(i32::MAX, libc::SIGKILL).is_ok());
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn exited_process_is_observed_without_a_child_signal() {
+  use std::os::unix::process::CommandExt as _;
+
+  let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+  command
+    .args(["--exact", FIXTURE_TEST_NAME, "--nocapture"])
+    .env(FIXTURE_MODE_ENV, "wait-without-child-signal");
+  // Isolate the mask from this test process. Every thread in the fixture must
+  // inherit it, otherwise another test-harness thread could receive SIGCHLD.
+  // SAFETY: the pre-exec callback calls only async-signal-safe mask operations
+  // and does not allocate or acquire process-global locks after fork.
+  unsafe {
+    command.pre_exec(|| {
+      let mut signals = std::mem::zeroed::<libc::sigset_t>();
+      libc::sigemptyset(&mut signals);
+      libc::sigaddset(&mut signals, libc::SIGCHLD);
+      if libc::sigprocmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut()) == -1 {
+        return Err(std::io::Error::last_os_error());
+      }
+      Ok(())
+    });
+  }
+  let output = command.output().unwrap();
+  assert!(
+    output.status.success(),
+    "an exited child must not depend on SIGCHLD delivery: {} {}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+}
+
 #[test]
 fn owned_process_fixture() {
   let Some(mode) = std::env::var_os(FIXTURE_MODE_ENV) else {
     return;
   };
+  #[cfg(any(target_os = "linux", target_os = "macos"))]
+  if mode == "wait-without-child-signal" {
+    tokio::runtime::Builder::new_current_thread()
+      .enable_all()
+      .build()
+      .unwrap()
+      .block_on(async {
+        let temporary = tempfile::tempdir().unwrap();
+        let release = temporary.path().join("release");
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+          .args(["--exact", FIXTURE_TEST_NAME])
+          .env(FIXTURE_MODE_ENV, "exit-after-ready")
+          .env(FIXTURE_HEARTBEAT_ENV, &release);
+        let mut tree = ProcessTree::spawn(&mut command).unwrap();
+        drop(tree.take_stdin().unwrap());
+        let mut wait = std::pin::pin!(tree.wait());
+        std::future::poll_fn(|context| {
+          assert!(std::future::Future::poll(wait.as_mut(), context).is_pending());
+          std::task::Poll::Ready(())
+        })
+        .await;
+        std::fs::write(&release, b"exit").unwrap();
+        let status = tokio::time::timeout(Duration::from_secs(2), wait)
+          .await
+          .expect("completed child stayed waitable until the outer task timeout")
+          .unwrap();
+        assert!(status.success());
+      });
+    return;
+  }
+  if mode == "exit-after-ready" {
+    let release = PathBuf::from(std::env::var_os(FIXTURE_HEARTBEAT_ENV).unwrap());
+    wait_for_heartbeat_blocking(&release);
+    return;
+  }
   let heartbeat = PathBuf::from(std::env::var_os(FIXTURE_HEARTBEAT_ENV).expect("fixture heartbeat path"));
   if mode == "descendant" {
     let mut file = OpenOptions::new()

@@ -287,6 +287,19 @@ are independently bounded. Cancellation emits one terminal plugin response,
 does not publish partial run records, and cannot leave Codex descendants
 running.
 
+On Linux and macOS, child-exit notifications are wake-up hints rather than the
+source of truth. The process owner rechecks the waitable leader every 100 ms
+even if `SIGCHLD` is blocked or missed. An exited Codex process therefore cannot
+leave its invocation waiting until the outer task deadline merely because no
+notification arrived. The leader remains unreaped until its owned descendants
+have been terminated, preserving the process-group reuse fence.
+
+This check does not restart Codex, replay tool commands, extend task budgets or
+retry a failed model request. A missing or invalid terminal event still fails
+the invocation and retains only the existing sanitized partial records. Model
+transport recovery remains within the running Codex invocation; a dead process
+must finish through the ordinary success or failure protocol.
+
 ## Examples
 
 The executable [local and agent-oriented Octafiles](../example/codex/README.md)
