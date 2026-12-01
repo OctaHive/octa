@@ -61,6 +61,7 @@ mod tests {
     let output = SharedBuffer::default();
     let mut renderer = JsonLinesRenderer::with_writer(Box::new(output.clone()));
     let entry = ConsoleEntry::new(ConsoleRecord::Diagnostic(crate::ConsoleDiagnostic {
+      failure_code: None,
       run_id: Some(9),
       scope: None,
       step_id: None,

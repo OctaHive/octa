@@ -377,6 +377,7 @@ mod tests {
   fn unscoped_records_use_the_default_mode() {
     let mut router = router(false);
     let diagnostic = ConsoleEntry::new(ConsoleRecord::Diagnostic(crate::ConsoleDiagnostic {
+      failure_code: None,
       run_id: None,
       scope: None,
       step_id: None,

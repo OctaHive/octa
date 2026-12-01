@@ -482,6 +482,7 @@ mod tests {
     let scope = ConsoleScopeAllocator::default().scope("build");
     let mut renderer = GroupRenderer::new(RecordingRenderer::default());
     let global = entry(ConsoleRecord::Diagnostic(ConsoleDiagnostic {
+      failure_code: None,
       run_id: Some(7),
       scope: None,
       step_id: None,
@@ -490,6 +491,7 @@ mod tests {
       location: None,
     }));
     let scoped = entry(ConsoleRecord::Diagnostic(ConsoleDiagnostic {
+      failure_code: None,
       run_id: Some(7),
       scope: Some(scope.clone()),
       step_id: None,

@@ -307,6 +307,7 @@ mod tests {
         message: "offline".to_owned(),
       }),
       ConsoleRecord::Diagnostic(ConsoleDiagnostic {
+        failure_code: None,
         run_id: Some(1),
         scope: Some(scope),
         step_id: None,

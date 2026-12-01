@@ -254,7 +254,12 @@ impl PluginInvoker {
                 // the plugin. No unvalidated semantic outputs are returned.
                 if let Some(target) = &request.output {
                   target
-                    .diagnostic(octa_output::ConsoleLevel::Error, &message, failure_location.clone())
+                    .diagnostic(
+                      octa_output::ConsoleLevel::Error,
+                      &message,
+                      failure_location.clone(),
+                      None,
+                    )
                     .await?;
                 }
                 output
@@ -430,6 +435,7 @@ async fn route_plugin_response_redacted(
       level,
       message,
       location,
+      failure_code,
     } if id == command_id => {
       let is_error = matches!(level, PluginDiagnosticLevel::Error);
       let level = match level {
@@ -446,7 +452,7 @@ async fn route_plugin_response_redacted(
       });
       if let Some(target) = target {
         target
-          .diagnostic(level, redact(&message, redactions), location.clone())
+          .diagnostic(level, redact(&message, redactions), location.clone(), failure_code)
           .await?;
       }
       return Ok(PluginResponseAction::Continue(is_error.then_some(location).flatten()));
@@ -910,6 +916,7 @@ mod tests {
             line: Some(3),
             column: Some(5),
           }),
+          failure_code: is_error.then_some(octa_plugin::protocol::ExecutionFailureCode::CodexOutputMalformedJson),
         },
         "command",
         Some(&target),
@@ -1085,6 +1092,17 @@ mod tests {
       ConsoleRecord::Diagnostic(diagnostic) => diagnostic.step_id == Some(step_id),
       _ => true,
     }));
+    assert!(
+      records.iter().any(|record| matches!(
+        record,
+        ConsoleRecord::Diagnostic(diagnostic)
+          if diagnostic.failure_code == Some(octa_plugin::protocol::ExecutionFailureCode::CodexOutputMalformedJson)
+            && diagnostic.location == Some(SourceLocation {
+              file: "Octafile.yml".to_owned(), line: Some(3), column: Some(5),
+            })
+      )),
+      "the published diagnostic should retain both the code and its source coordinates"
+    );
   }
 
   #[tokio::test]

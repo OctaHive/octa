@@ -137,7 +137,7 @@ The initial handshake reports protocol compatibility:
   "type": "hello",
   "protocol_version": 3,
   "octa_version": "0.4.0",
-  "event_schema_version": 5,
+  "event_schema_version": 6,
   "plugin_protocol_version": 2
 }
 ```

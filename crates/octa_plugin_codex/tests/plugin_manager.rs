@@ -344,6 +344,21 @@ async fn retained_capture_identifies_complete_cancelled_and_failed_native_stream
       execution.cancel_and_wait().await.unwrap();
     }
     let responses = receive_through_terminal(&mut execution).await;
+    if mode == "malformed" {
+      let diagnostics: Vec<_> = responses
+        .iter()
+        .filter(|response| matches!(response, PluginResponse::Diagnostic { .. }))
+        .map(|response| serde_json::to_value(response).unwrap())
+        .collect();
+      assert!(
+        diagnostics
+          .iter()
+          .any(|response| { response["payload"]["failure_code"] == "codex_output_malformed_json" }),
+        "the malformed-frame cause must cross the plugin protocol: {diagnostics:?}; terminal: {:?}",
+        responses.last()
+      );
+      assert!(!serde_json::to_string(&responses).unwrap().contains("{not-json}"));
+    }
     let artifact_bytes = |name| {
       let path = responses
         .iter()
@@ -374,6 +389,36 @@ async fn retained_capture_identifies_complete_cancelled_and_failed_native_stream
     }
     assert!(manager.shutdown_all().await.into_iter().all(|result| result.is_ok()));
   }
+}
+
+#[tokio::test]
+async fn malformed_frame_cause_survives_interrupted_archive_commit_failure() {
+  let workspace = tempfile::tempdir().unwrap();
+  let fixture = configured_process_fixture(workspace.path(), "malformed-with-archive-collision");
+  let (manager, mut execution) = start_lifecycle_execution(workspace.path(), fixture).await;
+  let responses = receive_through_terminal(&mut execution).await;
+
+  assert!(
+    matches!(
+      responses.last(),
+      Some(PluginResponse::Error { message, .. }) if message.contains("publish")
+    ),
+    "the archive commit must fail: {:?}",
+    responses.last()
+  );
+  assert!(
+    responses.iter().any(|response| matches!(
+      response,
+      PluginResponse::Diagnostic { failure_code: Some(code), .. }
+        if serde_json::to_value(code).unwrap() == "codex_output_malformed_json"
+    )),
+    "the decoder cause must reach the plugin client"
+  );
+  assert!(responses.iter().all(|response| !matches!(
+    response,
+    PluginResponse::RegisterArtifact { .. } | PluginResponse::RegisterReport { .. }
+  )));
+  assert!(manager.shutdown_all().await.into_iter().all(|result| result.is_ok()));
 }
 
 #[tokio::test]

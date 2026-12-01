@@ -1287,6 +1287,28 @@ mod tests {
             writer.flush().await.unwrap();
           }
 
+          if let ("diagnostic-versions", PluginResponse::Started { id }) = (handle_type, response) {
+            for code in [None, Some("codex_output_malformed_json"), Some("future_failure_code")] {
+              let mut diagnostic = serde_json::json!({"type":"Diagnostic","payload":{
+                "id":id,"level":"error","message":"diagnostic from a v2 plugin"
+              }});
+              if let Some(code) = code {
+                diagnostic["payload"]["failure_code"] = Value::String(code.to_owned());
+              }
+              writer.write_all(format!("{diagnostic}\n").as_bytes()).await.unwrap();
+            }
+            let completed = PluginResponse::Completed {
+              id,
+              code: 1,
+              outputs: Default::default(),
+            };
+            writer
+              .write_all((serde_json::to_string(&completed).unwrap() + "\n").as_bytes())
+              .await
+              .unwrap();
+            writer.flush().await.unwrap();
+          }
+
           if handle_type == "single" || buffer.contains("Shutdown") {
             break;
           }
@@ -1954,6 +1976,53 @@ mod tests {
       messages[3].contains("invalid json"),
       "Fourth message should be invalid json"
     );
+  }
+
+  #[tokio::test]
+  async fn a_v2_diagnostic_with_an_unknown_code_keeps_the_command_open() {
+    let mut server = TestServer::new().await;
+    server.start("diagnostic-versions".to_owned()).await;
+    let client = PluginClient::connect(server.socket_name()).await.unwrap();
+    client.handshake().await.unwrap();
+
+    let token = CancellationToken::new();
+    let mut execution = client
+      .start_execution(execution_request("test"), token.clone())
+      .await
+      .unwrap();
+    let responses = tokio::time::timeout(TIMEOUT, async {
+      let mut responses = Vec::new();
+      while let Some(response) = execution.receive_output(&token).await.unwrap() {
+        let terminal = matches!(
+          response,
+          PluginResponse::Completed { .. } | PluginResponse::Error { .. }
+        );
+        responses.push(response);
+        if terminal {
+          break;
+        }
+      }
+      responses
+    })
+    .await
+    .expect("plugin must deliver all diagnostics and the terminal response");
+    assert!(
+      matches!(
+        responses.as_slice(),
+        [
+          PluginResponse::Diagnostic { failure_code: None, .. },
+          PluginResponse::Diagnostic {
+            failure_code: Some(octa_plugin::protocol::ExecutionFailureCode::CodexOutputMalformedJson),
+            ..
+          },
+          PluginResponse::Diagnostic { failure_code: None, message, .. },
+          PluginResponse::Completed { code: 1, .. },
+        ] if message == "diagnostic from a v2 plugin"
+      ),
+      "{responses:?}"
+    );
+    client.shutdown().await.unwrap();
+    server.stop().await;
   }
 
   #[tokio::test]

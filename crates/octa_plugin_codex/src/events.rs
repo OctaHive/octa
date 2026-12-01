@@ -100,6 +100,21 @@ impl fmt::Display for EventDecodeError {
 
 impl Error for EventDecodeError {}
 
+impl EventDecodeError {
+  pub(crate) const fn failure_code(&self) -> octa_runner_protocol::ExecutionFailureCode {
+    use octa_runner_protocol::ExecutionFailureCode::*;
+    match self {
+      Self::FrameTooLarge { .. } => CodexOutputFrameTooLarge,
+      Self::MalformedJson { .. } => CodexOutputMalformedJson,
+      Self::InvalidEnvelope { .. } => CodexOutputInvalidEnvelope,
+      Self::DuplicateTerminal { .. } => CodexOutputDuplicateTerminal,
+      Self::EventAfterTerminal { .. } => CodexOutputAfterTerminal,
+      Self::MissingTerminal => CodexOutputMissingTerminal,
+      Self::TooManyEvents => CodexOutputTooManyEvents,
+    }
+  }
+}
+
 /// Incrementally frames and validates one Codex JSONL stream.
 ///
 /// [`Self::next_event`] consumes at most one complete event from a caller-owned

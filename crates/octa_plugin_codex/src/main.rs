@@ -162,6 +162,27 @@ impl Plugin for CodexPlugin {
         send_completed(&writer, id, 0, committed.outputs).await
       },
       interrupted => {
+        // The decoder cause is available even when retaining its archive fails.
+        // Still attempt retention if the response channel has already closed.
+        let diagnostic = if let Some(cause) = interrupted
+          .as_ref()
+          .err()
+          .and_then(|error| error.downcast_ref::<events::EventDecodeError>())
+        {
+          send_response(
+            &writer,
+            &PluginResponse::Diagnostic {
+              id: id.clone(),
+              level: octa_plugin::protocol::DiagnosticLevel::Error,
+              message: cause.to_string(),
+              location: None,
+              failure_code: Some(cause.failure_code()),
+            },
+          )
+          .await
+        } else {
+          Ok(())
+        };
         let status = if interrupted.is_err() {
           records::CaptureStatus::Failed
         } else {
@@ -171,6 +192,7 @@ impl Plugin for CodexPlugin {
           .commit_interrupted(status, &config, &invocation, &sanitizer)
           .await?;
         resources::publish(&writer, &id, &dir, &paths, &[]).await?;
+        diagnostic?;
         match interrupted {
           Err(error) => Err(error),
           Ok(_) => send_cancelled(&writer, id).await,

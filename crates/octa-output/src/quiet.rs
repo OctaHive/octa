@@ -121,6 +121,7 @@ mod tests {
 
   fn diagnostic(level: ConsoleLevel) -> ConsoleEntry {
     ConsoleEntry::new(ConsoleRecord::Diagnostic(ConsoleDiagnostic {
+      failure_code: None,
       run_id: Some(1),
       scope: None,
       step_id: None,

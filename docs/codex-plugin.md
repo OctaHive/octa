@@ -296,7 +296,12 @@ have been terminated, preserving the process-group reuse fence.
 
 This check does not restart Codex, replay tool commands, extend task budgets or
 retry a failed model request. A missing or invalid terminal event still fails
-the invocation and retains only the existing sanitized partial records. Model
+the invocation and retains only the existing sanitized partial records. The
+decoder diagnostic carries a stable `failure_code` and safe structural facts
+such as the event position or frame limit. It includes no raw stdout or stderr.
+Octa sends the code before committing the archive, so a failed archive write
+can report its own error alongside the original decoder failure. Process
+cleanup errors are also reported alongside the original decoder failure. Model
 transport recovery remains within the running Codex invocation; a dead process
 must finish through the ordinary success or failure protocol.
 

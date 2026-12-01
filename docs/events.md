@@ -5,8 +5,8 @@ parse human output: terminal renderers may change their wording or layout withou
 contract.
 
 Every line is one UTF-8 JSON object described by the checked-in
-[version 5 JSON Schema](../crates/octa-output/schema/events-v5.schema.json). The current schema and
-the frozen version 1–4 schemas are embedded in `octa-output` as `EVENT_SCHEMA_V5` through
+[version 6 JSON Schema](../crates/octa-output/schema/events-v6.schema.json). The current schema and
+the frozen version 1–5 schemas are embedded in `octa-output` as `EVENT_SCHEMA_V6` through
 `EVENT_SCHEMA_V1`; `EVENT_SCHEMA_VERSION` is written to every new entry.
 
 ## Envelope and ordering
@@ -15,7 +15,7 @@ Every entry contains:
 
 | Field | Meaning |
 | --- | --- |
-| `schema_version` | Event contract version; currently `5` |
+| `schema_version` | Event contract version, currently `6` |
 | `sequence` | Strictly increasing position in this Octa process's output stream |
 | `timestamp` | RFC 3339 emission time |
 | `category` | `execution`, `diagnostic`, or `document` |
@@ -46,6 +46,10 @@ run (`run_id`)
 - An output or task-specific diagnostic carries `step_id` when it came from a particular step.
   `command_id` identifies the concrete plugin-protocol execution and is intentionally separate from
   the plan-level step ID.
+
+A version-6 step error diagnostic can include a closed `failure_code` supplied by the
+plugin. Associate it with the failed step in the same runner invocation.
+The accompanying `message` is intended for display and can change.
 
 A `progress` event carries a human-readable `message` plus optional `current`, `total`, and `unit`.
 It is transient command state, not stdout/stderr, and is therefore not included in output capture or
@@ -96,8 +100,8 @@ cleanup boundary.
 
 ## Versioning policy
 
-Versions 1–3 are frozen as exact external contracts. Version 4 adds task cache lifecycle events;
-version 2 added `progress`, and earlier versions remain available unchanged. Renaming or removing a field, changing a field's type
+Versions 1–5 are frozen as exact external contracts. Version 4 added task cache lifecycle events
+and version 2 added `progress`. Renaming or removing a field, changing a field's type
 or requiredness, adding a field or event variant, or changing an enum value requires a new
 `schema_version` and a new immutable schema file. Corrections that only clarify prose do not.
 

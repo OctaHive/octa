@@ -319,6 +319,19 @@ A plugin can report a structured diagnostic instead of making Octa parse arbitra
 `column` inside it are also optional. When GitHub Actions annotations are enabled, available
 coordinates are forwarded as annotation properties.
 
+A technical failure diagnostic may include an optional `failure_code` from
+the runner protocol alongside its source location. The plugin still returns
+its ordinary terminal response. Existing plugin binaries can continue
+omitting this field in protocol v2. A host that receives an unfamiliar code
+string processes the diagnostic without a code, keeps its message and source
+location, and continues reading the command's responses. Public runner events
+carry only recognized codes.
+
+When rebuilding Rust plugins with the updated SDK, include `failure_code: None`
+in existing `PluginResponse::Diagnostic` and `ConsoleDiagnostic` literals unless
+they report a typed cause. Update exhaustive patterns to bind the new field
+or use `..` when the remaining fields are irrelevant.
+
 A plugin can report transient progress without writing presentation text to stdout or stderr:
 
 ```json

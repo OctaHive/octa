@@ -256,6 +256,13 @@ fn main() {
     "secret-echo" => emit_secret_echo(),
     "secret-spill" => emit_secret_spill(),
     "malformed" => emit_event("{not-json}"),
+    "malformed-with-archive-collision" => {
+      let mut invocations = std::fs::read_dir(".octa/codex-runs").unwrap();
+      let invocation = invocations.next().unwrap().unwrap().path();
+      assert!(invocations.next().is_none());
+      std::fs::write(invocation.join("records"), b"archive collision").unwrap();
+      emit_event("{not-json}");
+    },
     "oversized" => emit_oversized_frame(),
     "duplicate-terminal" => {
       emit_event(r#"{"type":"turn.completed","message":"first"}"#);

@@ -440,6 +440,7 @@ fn diagnostic(command_id: &str, message: &str, location: Option<SourceLocation>)
     level: DiagnosticLevel::Error,
     message: bounded_text(message),
     location,
+    failure_code: None,
   }
 }
 

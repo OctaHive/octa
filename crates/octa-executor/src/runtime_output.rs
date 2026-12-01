@@ -11,6 +11,7 @@ use octa_output::{
   CacheReason, Console, ConsoleLevel, ConsolePayload, ConsoleStep, ConsoleStream, ExecutionEvent, ProgressUpdate,
   RawConsoleSession, SourceLocation,
 };
+use octa_plugin::protocol::ExecutionFailureCode;
 
 #[cfg(test)]
 use octa_output::ConsoleScope;
@@ -254,7 +255,7 @@ impl RuntimeOutput {
   }
 
   pub(crate) async fn message(&self, level: ConsoleLevel, message: impl Into<String>) -> io::Result<()> {
-    self.diagnostic(level, message, None).await
+    self.diagnostic(level, message, None, None).await
   }
 
   pub(crate) async fn diagnostic(
@@ -262,19 +263,20 @@ impl RuntimeOutput {
     level: ConsoleLevel,
     message: impl Into<String>,
     location: Option<SourceLocation>,
+    failure_code: Option<ExecutionFailureCode>,
   ) -> io::Result<()> {
     match &self.binding {
       Some(binding) if let Some(step) = binding.step() => {
+        let scope = binding.scope().clone();
+        if let Some(code) = failure_code.filter(|_| level == ConsoleLevel::Error) {
+          return self
+            .console
+            .run_execution_failure_at_step(self.run_id, scope, step.id(), message, location, code)
+            .await;
+        }
         self
           .console
-          .run_diagnostic_at_step(
-            self.run_id,
-            binding.scope().clone(),
-            step.id(),
-            level,
-            message,
-            location,
-          )
+          .run_diagnostic_at_step(self.run_id, scope, step.id(), level, message, location)
           .await
       },
       Some(binding) => {

@@ -231,7 +231,7 @@ impl Console {
     location: Option<super::SourceLocation>,
   ) -> io::Result<()> {
     self
-      .emit_diagnostic(Some(run_id), None, None, level, message, location)
+      .emit_diagnostic(Some(run_id), None, level, message, location, None)
       .await
   }
 
@@ -255,7 +255,7 @@ impl Console {
     location: Option<super::SourceLocation>,
   ) -> io::Result<()> {
     self
-      .emit_diagnostic(Some(run_id), Some(scope), None, level, message, location)
+      .emit_diagnostic(Some(run_id), Some((scope, None)), level, message, location, None)
       .await
   }
 
@@ -279,6 +279,7 @@ impl Console {
     message: impl Into<String>,
   ) -> io::Result<()> {
     let entry = ConsoleEntry::new(ConsoleRecord::Diagnostic(ConsoleDiagnostic {
+      failure_code: None,
       run_id,
       scope: None,
       step_id: None,
@@ -375,7 +376,9 @@ impl Console {
     level: ConsoleLevel,
     message: impl Into<String>,
   ) -> io::Result<()> {
-    self.emit_diagnostic(run_id, scope, None, level, message, None).await
+    self
+      .emit_diagnostic(run_id, scope.map(|scope| (scope, None)), level, message, None, None)
+      .await
   }
 
   /// Publishes a diagnostic associated with one executable step.
@@ -389,21 +392,52 @@ impl Console {
     location: Option<super::SourceLocation>,
   ) -> io::Result<()> {
     self
-      .emit_diagnostic(Some(run_id), Some(scope), Some(step_id), level, message, location)
+      .emit_diagnostic(
+        Some(run_id),
+        Some((scope, Some(step_id))),
+        level,
+        message,
+        location,
+        None,
+      )
+      .await
+  }
+
+  /// Publishes a technical failure code from a plugin bound to an exact step.
+  pub async fn run_execution_failure_at_step(
+    &self,
+    run_id: u64,
+    scope: ConsoleScope,
+    step_id: u64,
+    message: impl Into<String>,
+    location: Option<super::SourceLocation>,
+    failure_code: octa_runner_protocol::ExecutionFailureCode,
+  ) -> io::Result<()> {
+    self
+      .emit_diagnostic(
+        Some(run_id),
+        Some((scope, Some(step_id))),
+        ConsoleLevel::Error,
+        message,
+        location,
+        Some(failure_code),
+      )
       .await
   }
 
   async fn emit_diagnostic(
     &self,
     run_id: Option<u64>,
-    scope: Option<ConsoleScope>,
-    step_id: Option<u64>,
+    scope: Option<(ConsoleScope, Option<u64>)>,
     level: ConsoleLevel,
     message: impl Into<String>,
     location: Option<super::SourceLocation>,
+    failure_code: Option<octa_runner_protocol::ExecutionFailureCode>,
   ) -> io::Result<()> {
+    let (scope, step_id) = scope.map_or((None, None), |(scope, step_id)| (Some(scope), step_id));
     self
       .emit(ConsoleRecord::Diagnostic(ConsoleDiagnostic {
+        failure_code,
         run_id,
         scope,
         step_id,
@@ -440,6 +474,7 @@ impl Console {
     let result = self
       .render(
         ConsoleEntry::new(ConsoleRecord::Diagnostic(ConsoleDiagnostic {
+          failure_code: None,
           run_id: None,
           scope: None,
           step_id: None,
@@ -1515,6 +1550,7 @@ mod tests {
       *renderer.records.lock().unwrap(),
       vec![
         ConsoleRecord::Diagnostic(ConsoleDiagnostic {
+          failure_code: None,
           run_id: None,
           scope: None,
           step_id: None,
@@ -1523,6 +1559,7 @@ mod tests {
           location: None,
         }),
         ConsoleRecord::Diagnostic(ConsoleDiagnostic {
+          failure_code: None,
           run_id: Some(7),
           scope: None,
           step_id: None,
@@ -1531,6 +1568,7 @@ mod tests {
           location: None,
         }),
         ConsoleRecord::Diagnostic(ConsoleDiagnostic {
+          failure_code: None,
           run_id: Some(7),
           scope: None,
           step_id: None,
@@ -1539,6 +1577,7 @@ mod tests {
           location: None,
         }),
         ConsoleRecord::Diagnostic(ConsoleDiagnostic {
+          failure_code: None,
           run_id: Some(7),
           scope: Some(scope),
           step_id: None,

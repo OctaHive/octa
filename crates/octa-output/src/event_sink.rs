@@ -48,6 +48,7 @@ mod tests {
 
   fn entry() -> ConsoleEntry {
     ConsoleEntry::new(ConsoleRecord::Diagnostic(ConsoleDiagnostic {
+      failure_code: None,
       run_id: None,
       scope: None,
       step_id: None,

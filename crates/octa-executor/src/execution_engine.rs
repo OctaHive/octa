@@ -548,6 +548,8 @@ mod tests {
     for (mode, timeout, ignore_error) in [
       ("native-final-message", false, false),
       ("native-final-message", false, true),
+      ("malformed", false, false),
+      ("malformed", false, true),
       ("hang", true, false),
       ("hang", true, true),
     ] {
@@ -579,7 +581,9 @@ mod tests {
       let octafile = Octafile::load(Some(octafile_path), false, vec!["codex".to_owned()], "codex").unwrap();
       let mut request = ExecutionRequest::new("inspect");
       request.working_directory = Some(workspace.path().to_path_buf());
-      let result = ExecutionEngine::new(manager.clone(), octafile, Arc::new(Console::default()))
+      let records = RecordingRenderer::default();
+      let console = Arc::new(Console::new(records.clone()));
+      let result = ExecutionEngine::new(manager.clone(), octafile, console.clone())
         .start(request)
         .wait()
         .await
@@ -589,6 +593,31 @@ mod tests {
         "the native client must run"
       );
       assert_eq!(result.is_success(), ignore_error, "{mode}, ignore_error={ignore_error}");
+      if mode == "malformed" {
+        console.drain().await.unwrap();
+        let records = records.0.lock().unwrap();
+        let (run_id, step_id) = records
+          .iter()
+          .find_map(|record| match record {
+            ConsoleRecord::Diagnostic(diagnostic)
+              if diagnostic.failure_code
+                == Some(octa_plugin::protocol::ExecutionFailureCode::CodexOutputMalformedJson) =>
+            {
+              diagnostic.run_id.zip(diagnostic.step_id)
+            },
+            _ => None,
+          })
+          .expect("the runner must preserve the typed cause with its exact step");
+        let status = if ignore_error {
+          octa_output::ConsoleStatus::Success
+        } else {
+          octa_output::ConsoleStatus::Failed
+        };
+        assert!(records.iter().any(|record| matches!(
+          record, ConsoleRecord::Execution(ExecutionEvent::StepFinished { run_id: id, step, status: actual, .. })
+            if *id == run_id && step.id() == step_id && *actual == status
+        )));
+      }
       if !ignore_error {
         assert_eq!(
           result.failure().unwrap().kind,

@@ -162,6 +162,7 @@ fn normalizes_failures_with_safe_optional_source_locations() {
     level: DiagnosticLevel::Error,
     message,
     location: Some(location),
+    ..
   }] = error.as_slice()
   else {
     panic!("expected one located diagnostic");

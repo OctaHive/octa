@@ -198,8 +198,15 @@ where
     };
 
     if let Err(error) = result {
-      prompt.abort_and_wait().await?;
-      force_and_drain(&mut tree, &mut stdout, &mut stderr).await?;
+      let prompt_cleanup = prompt
+        .abort_and_wait()
+        .await
+        .context("failed to close the Codex prompt");
+      let process_cleanup = force_and_drain(&mut tree, &mut stdout, &mut stderr).await;
+      if let Err(cleanup) = prompt_cleanup.and(process_cleanup) {
+        let message = format!("{error}. Cleanup failed: {cleanup}");
+        return Err(error.context(message));
+      }
       return Err(error);
     }
   }
@@ -244,7 +251,7 @@ where
       .as_mut()
       .expect("stdout decoder exists before EOF")
       .next_event(&mut bytes)
-      .context("invalid Codex stdout stream")?
+      .map_err(invalid_stdout)?
     else {
       continue;
     };
@@ -267,11 +274,18 @@ where
     .take()
     .expect("stdout decoder exists until EOF")
     .finish()
-    .context("invalid Codex stdout stream")?;
+    .map_err(invalid_stdout)?;
   if let Some(event) = event {
     return retain_event(event, context, terminal_event).await;
   }
   Ok(ActivityFlow::Continue)
+}
+
+fn invalid_stdout(error: crate::events::EventDecodeError) -> anyhow::Error {
+  // The runner publishes only the outer error. This decoder error's Display
+  // contains structural facts only, never bytes from Codex stdout.
+  let message = format!("invalid Codex stdout stream: {error}");
+  anyhow::Error::new(error).context(message)
 }
 
 async fn retain_event<W>(
@@ -694,9 +708,9 @@ mod tests {
       .await
       .err()
       .expect("invalid harness stream must fail");
-    assert!(
-      error.to_string().contains("invalid Codex stdout stream"),
-      "unexpected lifecycle error: {error:#}"
+    assert_eq!(
+      error.to_string(),
+      "invalid Codex stdout stream: Codex stream ended without a terminal event"
     );
   }
 

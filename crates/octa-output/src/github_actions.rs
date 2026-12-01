@@ -219,6 +219,7 @@ mod tests {
     let annotations = SharedBuffer::default();
     let mut renderer = GithubActionsRenderer::with_writer(RecordingRenderer::default(), Box::new(annotations.clone()));
     let entry = ConsoleEntry::new(ConsoleRecord::Diagnostic(crate::ConsoleDiagnostic {
+      failure_code: None,
       run_id: None,
       scope: None,
       step_id: None,
@@ -239,6 +240,7 @@ mod tests {
     let scope = crate::ConsoleScopeAllocator::default().scope("lint");
     let mut renderer = GithubActionsRenderer::with_writer(RecordingRenderer::default(), Box::new(annotations.clone()));
     let entry = ConsoleEntry::new(ConsoleRecord::Diagnostic(crate::ConsoleDiagnostic {
+      failure_code: None,
       run_id: Some(4),
       scope: Some(scope.clone()),
       step_id: None,
@@ -292,6 +294,7 @@ mod tests {
     renderer
       .render(&ConsoleEntry::new(ConsoleRecord::Diagnostic(
         crate::ConsoleDiagnostic {
+          failure_code: None,
           run_id: Some(1),
           scope: Some(scope.clone()),
           step_id: None,
@@ -321,6 +324,7 @@ mod tests {
     renderer
       .render(&ConsoleEntry::new(ConsoleRecord::Diagnostic(
         crate::ConsoleDiagnostic {
+          failure_code: None,
           run_id: Some(1),
           scope: Some(scope.clone()),
           step_id: None,
@@ -356,6 +360,7 @@ mod tests {
     for message in ["first", "second"] {
       renderer
         .render(&ConsoleEntry::new(ConsoleRecord::Diagnostic(ConsoleDiagnostic {
+          failure_code: None,
           run_id: Some(1),
           scope: Some(scope.clone()),
           step_id: None,

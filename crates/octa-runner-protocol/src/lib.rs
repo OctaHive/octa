@@ -31,7 +31,7 @@ pub use octa_cache_protocol::{
 /// Current incompatible version of the runner command envelope.
 pub const RUNNER_PROTOCOL_VERSION: u16 = 3;
 /// Event schema version carried inside runner event messages.
-pub const RUNNER_EVENT_SCHEMA_VERSION: u16 = 5;
+pub const RUNNER_EVENT_SCHEMA_VERSION: u16 = 6;
 /// Maximum bytes accepted for one newline-delimited input command.
 pub const MAX_RUNNER_INPUT_FRAME_BYTES: usize = 1024 * 1024;
 /// Published JSON Schema for protocol-v3 input commands.
@@ -69,6 +69,26 @@ pub enum RunStatus {
   Failed,
   /// Cancellation became the authoritative terminal outcome.
   Cancelled,
+}
+
+/// Safe machine-readable causes emitted by the executor's plugin boundary.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionFailureCode {
+  /// The Codex stream ended without a terminal event.
+  CodexOutputMissingTerminal,
+  /// A Codex frame was not valid JSON.
+  CodexOutputMalformedJson,
+  /// A Codex frame exceeded the byte limit.
+  CodexOutputFrameTooLarge,
+  /// A Codex event had an invalid envelope.
+  CodexOutputInvalidEnvelope,
+  /// The Codex stream contained two terminal events.
+  CodexOutputDuplicateTerminal,
+  /// A Codex event followed the terminal event.
+  CodexOutputAfterTerminal,
+  /// The Codex event sequence could no longer be represented.
+  CodexOutputTooManyEvents,
 }
 
 /// Wire representation of Octa's output-suppression option.

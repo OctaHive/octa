@@ -2,7 +2,8 @@
 
 use std::{collections::HashMap, path::PathBuf};
 
-use serde::{Deserialize, Serialize};
+pub use octa_runner_protocol::ExecutionFailureCode;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 /// Current engine-to-plugin wire protocol.
@@ -283,6 +284,13 @@ pub enum PluginResponse {
     message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     location: Option<SourceLocation>,
+    /// Optional closed cause emitted by a plugin's technical failure path.
+    #[serde(
+      default,
+      deserialize_with = "deserialize_diagnostic_failure_code",
+      skip_serializing_if = "Option::is_none"
+    )]
+    failure_code: Option<ExecutionFailureCode>,
   },
   Progress {
     id: String,
@@ -312,6 +320,15 @@ pub enum PluginResponse {
   Shutdown {
     message: String,
   },
+}
+
+fn deserialize_diagnostic_failure_code<'de, D>(deserializer: D) -> Result<Option<ExecutionFailureCode>, D::Error>
+where
+  D: Deserializer<'de>,
+{
+  // An unfamiliar optional cause must not invalidate a compatible v2 frame.
+  let code = Option::<String>::deserialize(deserializer)?;
+  Ok(code.and_then(|code| serde_json::from_value(Value::String(code)).ok()))
 }
 
 mod base64_bytes {

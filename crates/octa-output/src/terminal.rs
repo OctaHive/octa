@@ -236,6 +236,7 @@ mod tests {
 
     renderer
       .render(&entry(ConsoleRecord::Diagnostic(ConsoleDiagnostic {
+        failure_code: None,
         run_id: Some(7),
         scope: None,
         step_id: None,

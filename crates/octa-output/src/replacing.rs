@@ -755,6 +755,7 @@ mod tests {
     for level in [ConsoleLevel::Info, ConsoleLevel::Warn] {
       renderer
         .render(&ConsoleEntry::new(ConsoleRecord::Diagnostic(ConsoleDiagnostic {
+          failure_code: None,
           run_id: Some(1),
           scope: Some(scope.clone()),
           step_id: None,
@@ -781,6 +782,7 @@ mod tests {
     renderer.row(&scope).message = "compiling".to_owned();
     renderer
       .render(&ConsoleEntry::new(ConsoleRecord::Diagnostic(ConsoleDiagnostic {
+        failure_code: None,
         run_id: Some(1),
         scope: Some(scope.clone()),
         step_id: None,
@@ -1066,6 +1068,7 @@ mod tests {
 
     renderer.raw_scope = Some(scope);
     let diagnostic = ConsoleEntry::new(ConsoleRecord::Diagnostic(ConsoleDiagnostic {
+      failure_code: None,
       run_id: Some(1),
       scope: None,
       step_id: None,

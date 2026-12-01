@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use super::{CliDocument, ConsoleScope, ConsoleStep, RegisteredArtifact, RegisteredReport};
 
 /// Version of the externally supported JSON Lines event contract.
-pub const EVENT_SCHEMA_VERSION: u16 = 5;
+pub const EVENT_SCHEMA_VERSION: u16 = octa_runner_protocol::RUNNER_EVENT_SCHEMA_VERSION;
 
 /// JSON Schema for [`ConsoleEntry`] version 1.
 pub const EVENT_SCHEMA_V1: &str = include_str!("../schema/events-v1.schema.json");
@@ -16,6 +16,8 @@ pub const EVENT_SCHEMA_V3: &str = include_str!("../schema/events-v3.schema.json"
 pub const EVENT_SCHEMA_V4: &str = include_str!("../schema/events-v4.schema.json");
 /// JSON Schema for retained model-message metadata in the version-five stream.
 pub const EVENT_SCHEMA_V5: &str = include_str!("../schema/events-v5.schema.json");
+/// JSON Schema for typed step diagnostics in the version-six stream.
+pub const EVENT_SCHEMA_V6: &str = include_str!("../schema/events-v6.schema.json");
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -349,6 +351,9 @@ pub struct ConsoleDiagnostic {
   pub message: String,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub location: Option<SourceLocation>,
+  /// Machine-readable technical cause emitted by a step.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub failure_code: Option<octa_runner_protocol::ExecutionFailureCode>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -434,6 +439,29 @@ mod tests {
   use crate::{ConsoleScopeAllocator, SummaryItem, TaskListItem};
 
   #[test]
+  fn failure_code_uses_a_new_schema_without_rewriting_version_five() {
+    let allocator = ConsoleScopeAllocator::default();
+    let scope = allocator.scope("task");
+    let step = allocator.step(&scope, "codex");
+    let mut value = serde_json::to_value(ConsoleEntry::new(ConsoleRecord::Diagnostic(ConsoleDiagnostic {
+      run_id: Some(0),
+      scope: Some(scope),
+      step_id: Some(step.id()),
+      level: ConsoleLevel::Error,
+      message: "Invalid JSON".to_owned(),
+      location: None,
+      failure_code: Some(octa_runner_protocol::ExecutionFailureCode::CodexOutputMalformedJson),
+    })))
+    .unwrap();
+    assert_eq!(value["schema_version"], 6);
+    value["schema_version"] = serde_json::json!(5);
+    let legacy = jsonschema::validator_for(&serde_json::from_str(EVENT_SCHEMA_V5).unwrap()).unwrap();
+    assert!(!legacy.is_valid(&value));
+    value["data"].as_object_mut().unwrap().remove("failure_code");
+    assert!(legacy.is_valid(&value));
+  }
+
+  #[test]
   fn model_message_metadata_uses_a_new_schema_without_rewriting_version_four() {
     let entry = ConsoleEntry::new(ConsoleRecord::Execution(ExecutionEvent::Progress {
       run_id: 1,
@@ -450,7 +478,7 @@ mod tests {
       },
     }));
     let mut value = serde_json::to_value(entry).unwrap();
-    assert_eq!(value["schema_version"], 5);
+    assert_eq!(value["schema_version"], EVENT_SCHEMA_VERSION);
     value["schema_version"] = serde_json::json!(4);
     let legacy = jsonschema::validator_for(&serde_json::from_str(EVENT_SCHEMA_V4).unwrap()).unwrap();
     assert!(
@@ -504,6 +532,7 @@ mod tests {
     assert_eq!(value["data"]["tasks"][0]["name"], "build");
 
     let value = serde_json::to_value(ConsoleRecord::Diagnostic(ConsoleDiagnostic {
+      failure_code: None,
       run_id: Some(42),
       scope: None,
       step_id: None,
@@ -631,7 +660,7 @@ mod tests {
 
   #[test]
   fn current_schema_validates_every_public_record_shape() {
-    let schema = serde_json::from_str(EVENT_SCHEMA_V5).unwrap();
+    let schema = serde_json::from_str(EVENT_SCHEMA_V6).unwrap();
     let validator = jsonschema::validator_for(&schema).unwrap();
     let allocator = ConsoleScopeAllocator::default();
     let parent = allocator.scope("build");
@@ -775,6 +804,7 @@ mod tests {
         message: "unavailable".to_owned(),
       }),
       ConsoleRecord::Diagnostic(ConsoleDiagnostic {
+        failure_code: Some(octa_runner_protocol::ExecutionFailureCode::CodexOutputMalformedJson),
         run_id: Some(1),
         scope: Some(scope.clone()),
         step_id: Some(step.id()),
@@ -787,6 +817,7 @@ mod tests {
         }),
       }),
       ConsoleRecord::Diagnostic(ConsoleDiagnostic {
+        failure_code: None,
         run_id: None,
         scope: None,
         step_id: None,
@@ -873,7 +904,7 @@ mod tests {
 
   #[test]
   fn current_schema_rejects_mismatched_categories_and_unknown_fields() {
-    let schema = serde_json::from_str(EVENT_SCHEMA_V5).unwrap();
+    let schema = serde_json::from_str(EVENT_SCHEMA_V6).unwrap();
     let validator = jsonschema::validator_for(&schema).unwrap();
     let mut value = serde_json::to_value(ConsoleEntry::new(ConsoleRecord::Execution(
       ExecutionEvent::RunStarted {
@@ -915,9 +946,9 @@ mod observation_contract_tests {
 
   #[test]
   fn current_event_schema_accepts_closed_public_operation_metadata() {
-    let schema = serde_json::from_str(EVENT_SCHEMA_V5).unwrap();
+    let schema = serde_json::from_str(EVENT_SCHEMA_V6).unwrap();
     let validator = jsonschema::validator_for(&schema).unwrap();
-    let mut value = json!({"schema_version":5,"sequence":7,"timestamp":"2026-10-20T08:00:00Z","category":"execution",
+    let mut value = json!({"schema_version":EVENT_SCHEMA_VERSION,"sequence":7,"timestamp":"2026-10-20T08:00:00Z","category":"execution",
     "data":{"type":"progress","run_id":2,"scope":null,"command_id":"command-1","progress":{
       "message":"Reported operation", "observation":{"operation_id":"ab".repeat(32), "phase":"completed", "observed_at_unix_ms":1792483200000_i64,
         "operation":{"kind":"command","exit_code":17,"failed":true}}
