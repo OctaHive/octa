@@ -1,3 +1,10 @@
+## 0.11.3 - 2026-12-01
+
+### Fixed
+
+- Preserve the Codex process exit status in the diagnostic when it exits before emitting a terminal event.
+- Retain up to 64 KiB of Codex stderr in private run records, mask known task secrets, and mark truncation. The file stays outside published artifacts and live events.
+
 ## 0.11.2 - 2026-12-01
 
 ### Fixed
