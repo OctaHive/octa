@@ -72,6 +72,8 @@ pub(crate) enum EventDecodeError {
   EventAfterTerminal { terminal: u64, event: u64 },
   /// End-of-stream arrived without a terminal event.
   MissingTerminal,
+  /// The process exited before emitting a terminal event.
+  MissingTerminalAfterExit(std::process::ExitStatus),
   /// The stream contained more events than can be sequenced safely.
   TooManyEvents,
 }
@@ -93,6 +95,19 @@ impl fmt::Display for EventDecodeError {
         "Codex event {event} follows the terminal event at position {terminal}"
       ),
       Self::MissingTerminal => formatter.write_str("Codex stream ended without a terminal event"),
+      Self::MissingTerminalAfterExit(status) => {
+        if let Some(code) = status.code() {
+          write!(
+            formatter,
+            "Codex process exited with code {code} before reporting a terminal event"
+          )
+        } else {
+          write!(
+            formatter,
+            "Codex process ended ({status}) before reporting a terminal event"
+          )
+        }
+      },
       Self::TooManyEvents => formatter.write_str("Codex stream contains too many events"),
     }
   }
@@ -109,7 +124,7 @@ impl EventDecodeError {
       Self::InvalidEnvelope { .. } => CodexOutputInvalidEnvelope,
       Self::DuplicateTerminal { .. } => CodexOutputDuplicateTerminal,
       Self::EventAfterTerminal { .. } => CodexOutputAfterTerminal,
-      Self::MissingTerminal => CodexOutputMissingTerminal,
+      Self::MissingTerminal | Self::MissingTerminalAfterExit(_) => CodexOutputMissingTerminal,
       Self::TooManyEvents => CodexOutputTooManyEvents,
     }
   }

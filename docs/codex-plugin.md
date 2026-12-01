@@ -284,8 +284,7 @@ stops prompt delivery, requests graceful termination of the complete Unix
 process group or Windows Job Object, waits up to two seconds, and then
 force-terminates remaining descendants. Pipe draining and force termination
 are independently bounded. Cancellation emits one terminal plugin response,
-does not publish partial run records, and cannot leave Codex descendants
-running.
+retains the partial capture, and terminates owned Codex descendants.
 
 On Linux and macOS, child-exit notifications are wake-up hints rather than the
 source of truth. The process owner rechecks the waitable leader every 100 ms
@@ -296,14 +295,23 @@ have been terminated, preserving the process-group reuse fence.
 
 This check does not restart Codex, replay tool commands, extend task budgets or
 retry a failed model request. A missing or invalid terminal event still fails
-the invocation and retains only the existing sanitized partial records. The
-decoder diagnostic carries a stable `failure_code` and safe structural facts
-such as the event position or frame limit. It includes no raw stdout or stderr.
+the invocation and retains the sanitized partial records. At stdout EOF or a
+broken stdin pipe, Octa gives Codex up to two seconds to report its natural
+exit before cleanup. The diagnostic keeps its stable `failure_code` and
+includes the known exit status when Codex exits before emitting a terminal
+event. It includes no raw stdout or stderr.
 Octa sends the code before committing the archive, so a failed archive write
 can report its own error alongside the original decoder failure. Process
 cleanup errors are also reported alongside the original decoder failure. Model
 transport recovery remains within the running Codex invocation; a dead process
 must finish through the ordinary success or failure protocol.
+
+When Codex writes to stderr, Octa saves up to 64 KiB in the invocation's private
+`records/stderr.log`. Known task secrets are masked and an explicit marker
+identifies truncation. The file is created with mode `0600` on Unix and
+committed alongside the other records. It is not registered as an artifact,
+included in result metadata, or forwarded in live events. Treat it as operator
+diagnostic data because Codex and its subprocesses can emit workspace content.
 
 ## Examples
 

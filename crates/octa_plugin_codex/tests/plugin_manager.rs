@@ -392,6 +392,69 @@ async fn retained_capture_identifies_complete_cancelled_and_failed_native_stream
 }
 
 #[tokio::test]
+async fn early_exit_reports_the_natural_process_status_without_stderr() {
+  let workspace = tempfile::tempdir().unwrap();
+  let fixture = configured_process_fixture(workspace.path(), "early-exit");
+  let (manager, mut execution) = start_lifecycle_execution(workspace.path(), fixture).await;
+  let responses = receive_through_terminal(&mut execution).await;
+
+  assert!(
+    responses.iter().any(|response| matches!(
+      response,
+      PluginResponse::Diagnostic { message, .. }
+        if message.contains("Codex process exited with code 42 before reporting a terminal event")
+    )),
+    "{responses:?}"
+  );
+  assert!(!serde_json::to_string(&responses)
+    .unwrap()
+    .contains("private fixture stderr"));
+  assert!(matches!(responses.last(), Some(PluginResponse::Error { .. })));
+  assert!(manager.shutdown_all().await.into_iter().all(|result| result.is_ok()));
+}
+
+#[tokio::test]
+async fn early_exit_retains_bounded_redacted_stderr_in_private_records() {
+  let workspace = tempfile::tempdir().unwrap();
+  let fixture = configured_process_fixture(workspace.path(), "stderr-flood");
+  let (manager, plugin) = plugin_manager_with_codex(workspace.path(), fixture);
+  manager.start_plugin(&plugin).await.unwrap();
+  let client = manager.get_client("codex").await.unwrap();
+  let mut request = lifecycle_request(workspace.path());
+  request.params["environment"] = json!({"secret": {"OPENAI_API_KEY": "credential"}});
+  request
+    .vars
+    .insert("credential".to_owned(), json!("fixture-private-secret"));
+  request.secret_vars.push("credential".to_owned());
+  let mut execution = client.start_execution(request, CancellationToken::new()).await.unwrap();
+  let responses = receive_through_terminal(&mut execution).await;
+  let trace = responses
+    .iter()
+    .find_map(|response| match response {
+      PluginResponse::RegisterArtifact { artifact, .. } if artifact.name == "codex-run-trace" => {
+        Some(workspace.path().join(&artifact.path))
+      },
+      _ => None,
+    })
+    .expect("an early exit retains the native records");
+  let stderr_path = trace.with_file_name("stderr.log");
+  let stderr = fs::read_to_string(&stderr_path).expect("native records include the private stderr file");
+  assert!(stderr.starts_with("startup stderr credential=*****\n"), "{stderr:.80}");
+  assert!(!stderr.contains("fixture-private-secret"));
+  assert!(stderr.len() <= 64 * 1024);
+  assert!(stderr.ends_with("[Codex stderr truncated]\n"));
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt as _;
+    assert_eq!(fs::metadata(stderr_path).unwrap().permissions().mode() & 0o777, 0o600);
+  }
+  let protocol = serde_json::to_string(&responses).unwrap();
+  assert!(!protocol.contains("startup stderr credential"));
+  assert!(!protocol.contains("stderr.log"));
+  assert!(manager.shutdown_all().await.into_iter().all(|result| result.is_ok()));
+}
+
+#[tokio::test]
 async fn malformed_frame_cause_survives_interrupted_archive_commit_failure() {
   let workspace = tempfile::tempdir().unwrap();
   let fixture = configured_process_fixture(workspace.path(), "malformed-with-archive-collision");

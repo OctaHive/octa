@@ -37,8 +37,11 @@ use crate::{
 const TRACE_FORMAT_VERSION: u16 = 2;
 const PROVENANCE_FORMAT_VERSION: u16 = 2;
 const MAX_TRACE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_STDERR_BYTES: usize = 64 * 1024;
+const STDERR_TRUNCATED: &str = "[Codex stderr truncated]\n";
 
 const TRACE_FILE: &str = "trace.jsonl";
+const STDERR_FILE: &str = "stderr.log";
 const RESULT_FILE: &str = "result.json";
 const PROVENANCE_FILE: &str = "provenance.json";
 const SCHEMA_FILE: &str = ".result-schema.json";
@@ -49,6 +52,7 @@ const OPEN_INVOCATION_ERROR: &str = "failed to open the Codex run-record invocat
 const CREATE_TRACE_ERROR: &str = "failed to create the temporary Codex trace";
 const OWNED_FILES: &[&str] = &[
   TRACE_FILE,
+  STDERR_FILE,
   RESULT_FILE,
   PROVENANCE_FILE,
   SCHEMA_FILE,
@@ -78,6 +82,8 @@ pub(crate) struct TraceWriter {
   digest: blake3::Hasher,
   record_count: u64,
   terminal_observed: bool,
+  stderr: Vec<u8>,
+  stderr_truncated: bool,
 }
 
 /// Stable relative paths created by one committed invocation.
@@ -217,6 +223,8 @@ impl RunRecords {
         digest: blake3::Hasher::new(),
         record_count: 0,
         terminal_observed: false,
+        stderr: Vec::new(),
+        stderr_truncated: false,
       },
       committed: false,
     })
@@ -251,7 +259,9 @@ impl RunRecords {
     let provenance_bytes =
       self.encode_provenance(outcome, &usage, config, invocation, sanitizer, CaptureStatus::Complete)?;
 
-    let paths = self.commit_documents(Some(result_bytes), provenance_bytes).await?;
+    let paths = self
+      .commit_documents(Some(result_bytes), provenance_bytes, sanitizer)
+      .await?;
     let outputs = build_outputs(outcome, payload, harness_identifiers, usage, &paths);
     Ok(CommittedRunRecords { outputs, paths })
   }
@@ -272,16 +282,20 @@ impl RunRecords {
       sanitizer,
       status,
     )?;
-    self.commit_documents(None, provenance).await
+    self.commit_documents(None, provenance, sanitizer).await
   }
 
   async fn commit_documents(
     mut self,
     result_bytes: Option<Vec<u8>>,
     provenance_bytes: Vec<u8>,
+    sanitizer: &RunSanitizer,
   ) -> anyhow::Result<RunRecordPaths> {
     self.trace.finish().await?;
     remove_if_present(self.staging(), SCHEMA_FILE)?;
+    if let Some(stderr) = self.trace.private_stderr(sanitizer) {
+      write_exclusive(self.staging().try_clone()?, STDERR_FILE, stderr).await?;
+    }
     let has_result = result_bytes.is_some();
     if let Some(result_bytes) = result_bytes {
       write_exclusive(self.staging().try_clone()?, RESULT_TEMP, result_bytes).await?;
@@ -324,6 +338,37 @@ impl RunRecords {
 }
 
 impl TraceWriter {
+  /// Retains a bounded prefix while the process coordinator drains the pipe.
+  pub(crate) fn retain_stderr(&mut self, bytes: &[u8]) {
+    let retain = bytes.len().min(MAX_STDERR_BYTES - self.stderr.len());
+    self.stderr.extend_from_slice(&bytes[..retain]);
+    self.stderr_truncated |= retain < bytes.len();
+  }
+
+  fn private_stderr(&self, sanitizer: &RunSanitizer) -> Option<Vec<u8>> {
+    if self.stderr.is_empty() {
+      return None;
+    }
+    let bytes = if self.stderr_truncated {
+      // Discard the partial final line before redaction so a cut credential
+      // cannot survive merely because its remaining bytes were discarded.
+      let end = self
+        .stderr
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |index| index + 1);
+      &self.stderr[..end]
+    } else {
+      &self.stderr
+    };
+    let mut stderr = sanitizer.sanitize_text(&String::from_utf8_lossy(bytes));
+    if self.stderr_truncated || stderr.len() > MAX_STDERR_BYTES {
+      stderr.truncate(stderr.floor_char_boundary(MAX_STDERR_BYTES - STDERR_TRUNCATED.len()));
+      stderr.push_str(STDERR_TRUNCATED);
+    }
+    Some(stderr.into_bytes())
+  }
+
   fn timing(&self) -> Timing {
     Timing::from_elapsed(self.started_unix_millis, self.started.elapsed())
   }
@@ -446,6 +491,11 @@ fn invocation_component(command_id: &str) -> String {
 fn create_exclusive(directory: &Dir, name: &str) -> io::Result<std::fs::File> {
   let mut options = OpenOptions::new();
   options.write(true).create_new(true);
+  #[cfg(unix)]
+  if name == STDERR_FILE {
+    use cap_std::fs::OpenOptionsExt as _;
+    options.mode(0o600);
+  }
   directory.open_with(name, &options).map(cap_std::fs::File::into_std)
 }
 

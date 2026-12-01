@@ -269,6 +269,18 @@ fn main() {
       emit_event(r#"{"type":"turn.completed","message":"second"}"#);
     },
     "missing-terminal" => emit_event(r#"{"type":"turn.started"}"#),
+    "early-exit" => {
+      eprintln!("private fixture stderr must not appear in diagnostics");
+      std::process::exit(42);
+    },
+    "stderr-flood" => {
+      let secret = std::env::var("OPENAI_API_KEY").unwrap();
+      eprintln!("startup stderr credential={secret}");
+      for _ in 0..1024 {
+        eprintln!("{}", "diagnostic output".repeat(32));
+      }
+      std::process::exit(42);
+    },
     "descendant" => {
       spawn_runtime_descendant(&executable, control_directory.as_deref());
       emit_event(r#"{"type":"turn.started"}"#);

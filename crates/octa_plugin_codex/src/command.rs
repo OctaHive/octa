@@ -20,7 +20,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-  events::{EventDecoder, HarnessEvent},
+  events::{EventDecodeError, EventDecoder, HarnessEvent},
   invocation::CodexInvocation,
   process::ProcessTree,
   records::TraceWriter,
@@ -126,6 +126,7 @@ where
   let mut stdout_closed = false;
   let mut stderr_closed = false;
   let mut prompt_closed = false;
+  let mut prompt_broken_pipe = None;
   let mut exit_status = None;
   let mut stdout_buffer = vec![0_u8; STREAM_BUFFER_BYTES];
   let mut stderr_buffer = vec![0_u8; STREAM_BUFFER_BYTES];
@@ -144,23 +145,55 @@ where
       result = stdout.read(&mut stdout_buffer), if !stdout_closed => LifecycleStep::Stdout(result),
       result = stderr.read(&mut stderr_buffer), if !stderr_closed => LifecycleStep::Stderr(result),
       result = tree.wait(), if exit_status.is_none() => LifecycleStep::Exited(result),
-      _ = &mut drain_deadline, if exit_status.is_some() => LifecycleStep::DrainTimedOut,
+      _ = &mut drain_deadline, if exit_status.is_some() || stdout_closed || prompt_broken_pipe.is_some() => LifecycleStep::DrainTimedOut,
     };
 
     let result: anyhow::Result<()> = match step {
       LifecycleStep::Cancelled => {
-        return finish_cancellation(&mut prompt, &mut tree, &mut stdout, &mut stderr, grace_period).await;
+        return finish_cancellation(
+          &mut prompt,
+          &mut tree,
+          &mut stdout,
+          &mut stderr,
+          context.trace,
+          grace_period,
+        )
+        .await;
       },
       LifecycleStep::Prompt(result) => {
         prompt_closed = true;
-        result.context("failed to deliver the Codex prompt")
+        match result {
+          Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+            prompt_broken_pipe = Some(error);
+            if !stdout_closed && exit_status.is_none() {
+              drain_deadline
+                .as_mut()
+                .reset(Instant::now() + POST_TERMINATION_DRAIN_TIMEOUT);
+            }
+            Ok(())
+          },
+          result => result.context("failed to deliver the Codex prompt"),
+        }
       },
       LifecycleStep::Stdout(Ok(0)) => {
         stdout_closed = true;
+        if exit_status.is_none() && prompt_broken_pipe.is_none() {
+          drain_deadline
+            .as_mut()
+            .reset(Instant::now() + POST_TERMINATION_DRAIN_TIMEOUT);
+        }
         match finish_stdout(&mut decoder, &mut context, &mut terminal_event).await {
           Ok(ActivityFlow::Continue) => Ok(()),
           Ok(ActivityFlow::Cancelled) => {
-            return finish_cancellation(&mut prompt, &mut tree, &mut stdout, &mut stderr, grace_period).await;
+            return finish_cancellation(
+              &mut prompt,
+              &mut tree,
+              &mut stdout,
+              &mut stderr,
+              context.trace,
+              grace_period,
+            )
+            .await;
           },
           Err(error) => Err(error),
         }
@@ -169,7 +202,15 @@ where
         match process_stdout(&mut decoder, &stdout_buffer[..read], &mut context, &mut terminal_event).await {
           Ok(ActivityFlow::Continue) => Ok(()),
           Ok(ActivityFlow::Cancelled) => {
-            return finish_cancellation(&mut prompt, &mut tree, &mut stdout, &mut stderr, grace_period).await;
+            return finish_cancellation(
+              &mut prompt,
+              &mut tree,
+              &mut stdout,
+              &mut stderr,
+              context.trace,
+              grace_period,
+            )
+            .await;
           },
           Err(error) => Err(error),
         }
@@ -179,9 +220,10 @@ where
         stderr_closed = true;
         Ok(())
       },
-      // Stderr forwarding and retention have their own contract. This stage
-      // drains it so a full pipe cannot deadlock lifecycle termination.
-      LifecycleStep::Stderr(Ok(_)) => Ok(()),
+      LifecycleStep::Stderr(Ok(read)) => {
+        context.trace.retain_stderr(&stderr_buffer[..read]);
+        Ok(())
+      },
       LifecycleStep::Stderr(Err(error)) => Err(error).context("failed to read Codex stderr"),
       LifecycleStep::Exited(Ok(status)) => {
         exit_status = Some(status);
@@ -191,8 +233,9 @@ where
         Ok(())
       },
       LifecycleStep::Exited(Err(error)) => Err(error).context("failed to wait for the Codex process"),
+      LifecycleStep::DrainTimedOut if stdout_closed && terminal_event.is_none() => Err(missing_terminal(exit_status)),
       LifecycleStep::DrainTimedOut => Err(anyhow::anyhow!(
-        "Codex output pipes did not close within {} seconds after process termination",
+        "Codex process and output pipes did not finish within {} seconds of stream closure or process exit",
         POST_TERMINATION_DRAIN_TIMEOUT.as_secs()
       )),
     };
@@ -202,7 +245,7 @@ where
         .abort_and_wait()
         .await
         .context("failed to close the Codex prompt");
-      let process_cleanup = force_and_drain(&mut tree, &mut stdout, &mut stderr).await;
+      let process_cleanup = force_and_drain(&mut tree, &mut stdout, &mut stderr, context.trace).await;
       if let Err(cleanup) = prompt_cleanup.and(process_cleanup) {
         let message = format!("{error}. Cleanup failed: {cleanup}");
         return Err(error.context(message));
@@ -211,11 +254,10 @@ where
     }
   }
 
-  let terminal_event = terminal_event.ok_or_else(|| anyhow::anyhow!("Codex stdout ended without a terminal event"))?;
-  debug_assert!(
-    exit_status.is_some(),
-    "the lifecycle loop exits only after process exit"
-  );
+  let terminal_event = terminal_event.ok_or_else(|| missing_terminal(exit_status))?;
+  if let Some(error) = prompt_broken_pipe {
+    return Err(error).context("failed to deliver the Codex prompt");
+  }
   Ok(CommandOutcome::Completed(CommandCompletion {
     terminal_event,
     final_message: context.final_message,
@@ -270,18 +312,27 @@ async fn finish_stdout<W>(
 where
   W: AsyncWrite + Send + Unpin + 'static,
 {
-  let event = decoder
-    .take()
-    .expect("stdout decoder exists until EOF")
-    .finish()
-    .map_err(invalid_stdout)?;
+  let event = match decoder.take().expect("stdout decoder exists until EOF").finish() {
+    Ok(event) => event,
+    // EOF can be observed just before the OS reports exit. Give the
+    // lifecycle loop a bounded chance to collect the natural exit status.
+    Err(EventDecodeError::MissingTerminal) => return Ok(ActivityFlow::Continue),
+    Err(error) => return Err(invalid_stdout(error)),
+  };
   if let Some(event) = event {
     return retain_event(event, context, terminal_event).await;
   }
   Ok(ActivityFlow::Continue)
 }
 
-fn invalid_stdout(error: crate::events::EventDecodeError) -> anyhow::Error {
+fn missing_terminal(status: Option<ExitStatus>) -> anyhow::Error {
+  invalid_stdout(status.map_or(
+    EventDecodeError::MissingTerminal,
+    EventDecodeError::MissingTerminalAfterExit,
+  ))
+}
+
+fn invalid_stdout(error: EventDecodeError) -> anyhow::Error {
   // The runner publishes only the outer error. This decoder error's Display
   // contains structural facts only, never bytes from Codex stdout.
   let message = format!("invalid Codex stdout stream: {error}");
@@ -344,10 +395,11 @@ async fn finish_cancellation(
   tree: &mut ProcessTree,
   stdout: &mut (impl tokio::io::AsyncRead + Unpin),
   stderr: &mut (impl tokio::io::AsyncRead + Unpin),
+  trace: &mut TraceWriter,
   grace_period: Duration,
 ) -> anyhow::Result<CommandOutcome> {
   prompt.abort_and_wait().await?;
-  cancel_and_drain(tree, stdout, stderr, grace_period).await?;
+  cancel_and_drain(tree, stdout, stderr, trace, grace_period).await?;
   Ok(CommandOutcome::Cancelled)
 }
 
@@ -355,6 +407,7 @@ async fn cancel_and_drain(
   tree: &mut ProcessTree,
   stdout: &mut (impl tokio::io::AsyncRead + Unpin),
   stderr: &mut (impl tokio::io::AsyncRead + Unpin),
+  trace: &mut TraceWriter,
   grace_period: Duration,
 ) -> anyhow::Result<()> {
   let graceful = tree
@@ -368,7 +421,7 @@ async fn cancel_and_drain(
   } else {
     Some(force_terminate(tree).await)
   };
-  let drain = drain_pipes(stdout, stderr).await;
+  let drain = drain_pipes(stdout, stderr, trace).await;
 
   // Teardown is best-effort as a whole: a failed cooperative signal must not
   // skip force-kill, and a failed kill must not leave pipe draining unbounded.
@@ -383,9 +436,10 @@ async fn force_and_drain(
   tree: &mut ProcessTree,
   stdout: &mut (impl tokio::io::AsyncRead + Unpin),
   stderr: &mut (impl tokio::io::AsyncRead + Unpin),
+  trace: &mut TraceWriter,
 ) -> anyhow::Result<()> {
   let termination = force_terminate(tree).await;
-  let drain = drain_pipes(stdout, stderr).await;
+  let drain = drain_pipes(stdout, stderr, trace).await;
   termination?;
   drain
 }
@@ -400,14 +454,21 @@ async fn force_terminate(tree: &mut ProcessTree) -> anyhow::Result<()> {
 async fn drain_pipes(
   stdout: &mut (impl tokio::io::AsyncRead + Unpin),
   stderr: &mut (impl tokio::io::AsyncRead + Unpin),
+  trace: &mut TraceWriter,
 ) -> anyhow::Result<()> {
   let drain = async {
     let mut stdout_sink = tokio::io::sink();
-    let mut stderr_sink = tokio::io::sink();
-    let (stdout, stderr) = tokio::join!(
-      tokio::io::copy(stdout, &mut stdout_sink),
-      tokio::io::copy(stderr, &mut stderr_sink)
-    );
+    let retain_stderr = async {
+      let mut buffer = vec![0_u8; STREAM_BUFFER_BYTES];
+      loop {
+        let read = stderr.read(&mut buffer).await?;
+        if read == 0 {
+          return io::Result::Ok(());
+        }
+        trace.retain_stderr(&buffer[..read]);
+      }
+    };
+    let (stdout, stderr) = tokio::join!(tokio::io::copy(stdout, &mut stdout_sink), retain_stderr);
     stdout?;
     stderr?;
     io::Result::Ok(())
@@ -708,10 +769,10 @@ mod tests {
       .await
       .err()
       .expect("invalid harness stream must fail");
-    assert_eq!(
-      error.to_string(),
-      "invalid Codex stdout stream: Codex stream ended without a terminal event"
-    );
+    assert!(matches!(
+      error.downcast_ref::<EventDecodeError>(),
+      Some(EventDecodeError::MissingTerminalAfterExit(_))
+    ));
   }
 
   #[tokio::test]
