@@ -106,6 +106,7 @@ def run_cli(octa: Path, workspace: Path, environment: dict[str, str], secret: st
         raise AssertionError("CLI output did not cross the disk-spool threshold")
     assert b"*****" in completed.stdout + completed.stderr
     assert_secret_absent(secret, {"CLI stdout": completed.stdout, "CLI/plugin stderr": completed.stderr})
+    assert b"stderr *****" not in completed.stdout + completed.stderr
 
 
 def run_runner(
@@ -136,6 +137,8 @@ def run_runner(
         {"runner events/results": completed.stdout, "runner/plugin process stderr": completed.stderr},
     )
 
+    assert b"stderr.log" not in completed.stdout
+    assert b"stderr *****" not in completed.stdout + completed.stderr
     messages = decode_messages(completed.stdout)
     terminal = messages[-1]
     assert terminal["type"] == "finished" and terminal["status"] == "succeeded"
@@ -180,17 +183,21 @@ def run_private_command_activity(root: Path, runner: Path, plugins: Path, fixtur
     return messages
 
 
-def assert_records_are_sanitized(workspace: Path, secret: str) -> None:
+def assert_records_are_sanitized(workspace: Path, secret: str, *, expect_stderr: bool = False) -> None:
     """Validates every stable run record without exposing its bytes on failure."""
     files = record_files(workspace)
-    assert len(files) == 3, f"expected three stable run records, found {len(files)}"
-    assert {path.name for path in files} == {"trace.jsonl", "result.json", "provenance.json"}
+    expected = {"trace.jsonl", "result.json", "provenance.json"}
+    if expect_stderr:
+        expected.add("stderr.log")
+    assert len(files) == len(expected) and {path.name for path in files} == expected
     for path in files:
         payload = path.read_bytes()
         assert_secret_absent(secret, {f"run record {path.name}": payload})
         if path.name == "trace.jsonl":
             for line in payload.splitlines():
                 json.loads(line)
+        elif path.name == "stderr.log":
+            assert payload.strip() == b"stderr *****", "private stderr must retain the redacted diagnostic"
         else:
             json.loads(payload)
 
@@ -236,12 +243,12 @@ def main() -> None:
         cli_workspace = prepare_workspace(root, "cli-workspace", secret)
         assert_reference_files_contain_no_value(cli_workspace, secret)
         run_cli(octa, cli_workspace, environment, secret)
-        assert_records_are_sanitized(cli_workspace, secret)
+        assert_records_are_sanitized(cli_workspace, secret, expect_stderr=True)
 
         runner_workspace = prepare_workspace(root, "runner-workspace", secret)
         assert_reference_files_contain_no_value(runner_workspace, secret)
         run_runner(runner, runner_workspace, plugins, environment, secret)
-        assert_records_are_sanitized(runner_workspace, secret)
+        assert_records_are_sanitized(runner_workspace, secret, expect_stderr=True)
 
         run_private_command_activity(root, runner, plugins, fixture)
 
