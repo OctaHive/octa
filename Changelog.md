@@ -1,3 +1,15 @@
+## 0.11.2 - 2026-12-01
+
+### Fixed
+
+- Preserve the reason for a rejected Codex event stream in step diagnostics, including when process cleanup or diagnostic archive retention also fails.
+- Keep processing commands when a compatible plugin sends an unfamiliar optional diagnostic code.
+
+### Compatibility
+
+- New executions emit event schema v6 with an optional `failure_code` on step errors. Consumers must qualify v6 before selecting this runtime. The frozen v5 schema remains available for retained journals.
+- Runner protocol 3, plugin protocol 2 and supported Codex CLI 0.161.0 remain unchanged. Existing plugin binaries can omit `failure_code`.
+
 ## 0.11.1 - 2026-11-29
 
 ### Fixed
