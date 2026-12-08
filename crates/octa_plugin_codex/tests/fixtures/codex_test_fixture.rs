@@ -254,6 +254,15 @@ fn main() {
     "trace-overflow-stream" => emit_trace_overflow_stream(),
     "partial" => emit_controlled_partial_frame(&executable, control_directory.as_deref()),
     "secret-echo" => emit_secret_echo(),
+    "credential-markers" => {
+      emit_event(
+        r#"{"type":"item.completed","item":{"id":"marked","type":"command_execution","command":"read CI example","aggregated_output":"docker run -e MINIO_ROOT_PASSWORD=stand-example","exit_code":0,"status":"completed","metadata":{"Password":"synthetic-json-secret","header":"Authorization: Bearer synthetic-header-value","key_example":"-----BEGIN PRIVATE KEY-----\nsynthetic-private-key-body","visible":"metadata retained"}}}"#,
+      );
+      emit_event(
+        r#"{"type":"item.completed","item":{"id":"ordinary","type":"command_execution","command":"run tests","aggregated_output":"3 tests passed","exit_code":0,"status":"completed"}}"#,
+      );
+      emit_event(r#"{"type":"turn.completed","message":"done"}"#);
+    },
     "secret-spill" => emit_secret_spill(),
     "malformed" => emit_event("{not-json}"),
     "malformed-with-archive-collision" => {

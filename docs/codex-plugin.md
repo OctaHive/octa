@@ -212,7 +212,14 @@ can refer to a secret variable named `CODEX_AUTH`, while the active profile
 resolves that name from Vault, an exec provider, or a protected file. The task
 then maps `OPENAI_API_KEY: CODEX_AUTH` under `environment.secret`. The value is
 passed only to the selected child process and is redacted before plugin output,
-diagnostics, or records are retained.
+diagnostics, or records are retained. The plugin also masks any text field
+containing a recognized credential marker, including password assignments,
+bearer headers and private-key blocks. This applies to examples printed by a
+tool as well as credentials unavailable to the exact-value redactor. Named
+credential fields are removed from native events. Other fields, including the
+exit code, stay available. When the final answer is JSON text, the plugin
+redacts the affected fields before validating the structured result. The
+plugin hashes the trace after sanitizing it.
 
 Exact-value redaction cannot recognize arbitrary encoded or transformed
 credentials. Use narrowly scoped, short-lived credentials and treat the outer

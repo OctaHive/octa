@@ -287,6 +287,47 @@ async fn native_completed_agent_message_supplies_plain_and_schema_validated_resu
 }
 
 #[tokio::test]
+async fn native_structured_answer_keeps_safe_fields_when_a_diagnostic_is_redacted() {
+  let workspace = tempfile::tempdir().unwrap();
+  let fixture = configured_process_fixture(workspace.path(), "native-final-message");
+  fs::write(
+    fixture.with_extension("native-answer"),
+    r#"{"passed":true,"diagnostic":"printed PASSWORD=example-answer-value"}"#,
+  )
+  .unwrap();
+  let (manager, name) = plugin_manager_with_codex(workspace.path(), fixture);
+  manager.start_plugin(&name).await.unwrap();
+  let client = manager.get_client("codex").await.unwrap();
+  let mut request = lifecycle_request(workspace.path());
+  request.params["result_schema"] = json!({
+    "type": "object",
+    "required": ["passed", "diagnostic"],
+    "properties": {"passed": {"type": "boolean"}, "diagnostic": {"type": "string"}}
+  });
+  let mut execution = client.start_execution(request, CancellationToken::new()).await.unwrap();
+  let responses = receive_through_terminal(&mut execution).await;
+  assert!(!serde_json::to_string(&responses)
+    .unwrap()
+    .contains("example-answer-value"));
+  let Some(PluginResponse::Completed { code: 0, outputs, .. }) = responses.last() else {
+    panic!("redacting a diagnostic must preserve the JSON answer");
+  };
+  assert_eq!(
+    outputs["structured_result"],
+    json!({"passed": true, "diagnostic":"*****"})
+  );
+  let trace = fs::read_to_string(
+    workspace
+      .path()
+      .join(outputs["record_paths"]["trace"].as_str().unwrap()),
+  )
+  .unwrap();
+  assert!(!trace.contains("example-answer-value"));
+  assert!(!trace.contains("PASSWORD="));
+  assert!(manager.shutdown_all().await.into_iter().all(|result| result.is_ok()));
+}
+
+#[tokio::test]
 async fn native_completed_answers_reject_invalid_or_oversized_results_without_leaking_secrets() {
   let canary = "private-native-answer-canary";
   for (answer, schema) in [
@@ -389,6 +430,57 @@ async fn retained_capture_identifies_complete_cancelled_and_failed_native_stream
     }
     assert!(manager.shutdown_all().await.into_iter().all(|result| result.is_ok()));
   }
+}
+
+#[tokio::test]
+async fn retained_trace_redacts_credential_markers_without_dropping_command_events() {
+  let workspace = tempfile::tempdir().unwrap();
+  let fixture = configured_process_fixture(workspace.path(), "credential-markers");
+  let (manager, mut execution) = start_lifecycle_execution(workspace.path(), fixture).await;
+  let responses = receive_through_terminal(&mut execution).await;
+  assert!(matches!(
+    responses.last(),
+    Some(PluginResponse::Completed { code: 0, .. })
+  ));
+  let artifact = |name| {
+    let path = responses.iter().find_map(|response| match response {
+      PluginResponse::RegisterArtifact { artifact, .. } if artifact.name == name => {
+        Some(workspace.path().join(&artifact.path))
+      },
+      _ => None,
+    });
+    fs::read_to_string(path.expect("native record was registered")).unwrap()
+  };
+  let trace = artifact("codex-run-trace");
+  let provenance: Value = serde_json::from_str(&artifact("codex-run-provenance")).unwrap();
+  let events = trace
+    .lines()
+    .map(|line| serde_json::from_str::<Value>(line).unwrap())
+    .collect::<Vec<_>>();
+  assert_eq!(events[0]["event"]["item"]["command"], "read CI example");
+  assert_eq!(events[0]["event"]["item"]["exit_code"], 0);
+  assert_eq!(events[0]["event"]["item"]["aggregated_output"], "*****");
+  assert_eq!(
+    events[0]["event"]["item"]["metadata"],
+    json!({"header":"*****","key_example":"*****","visible":"metadata retained"})
+  );
+  assert_eq!(events[1]["event"]["item"]["aggregated_output"], "3 tests passed");
+  assert_eq!(events[2]["event"]["type"], "turn.completed");
+  assert_eq!(
+    provenance["capture"]["trace_digest"]["value"],
+    blake3::hash(trace.as_bytes()).to_hex().as_str()
+  );
+  let protocol = serde_json::to_string(&responses).unwrap();
+  for value in [
+    "stand-example",
+    "synthetic-header-value",
+    "synthetic-private-key-body",
+    "synthetic-json-secret",
+  ] {
+    assert!(!trace.contains(value));
+    assert!(!protocol.contains(value));
+  }
+  assert!(manager.shutdown_all().await.into_iter().all(|result| result.is_ok()));
 }
 
 #[tokio::test]
@@ -1362,7 +1454,7 @@ async fn model_discovery_deadline_includes_runtime_qualification_and_reaps_the_r
 }
 
 #[tokio::test]
-async fn command_activity_retains_sanitized_invocations_without_expanding_public_facts() {
+async fn command_activity_masks_credential_bearing_invocations_without_expanding_public_facts() {
   let workspace = tempfile::tempdir().unwrap();
   let fixture_directory = tempfile::tempdir().unwrap();
   let fixture = configured_process_fixture(fixture_directory.path(), "private-command-activity");
@@ -1391,7 +1483,7 @@ async fn command_activity_retains_sanitized_invocations_without_expanding_public
     "one reported start must not add an anonymous duplicate status"
   );
   for progress in &operations {
-    assert_eq!(progress.message, "pnpm test --token=*****\nnode scripts/check.mjs");
+    assert_eq!(progress.message, "*****");
     assert_eq!(progress.message_id.as_ref().unwrap().len(), 64);
     let public = serde_json::to_string(progress.observation.as_ref().unwrap()).unwrap();
     for private in ["pnpm", "token", "fixture-command-secret", "protected-output-canary"] {
