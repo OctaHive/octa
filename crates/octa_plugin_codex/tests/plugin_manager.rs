@@ -1498,5 +1498,15 @@ async fn command_activity_masks_credential_bearing_invocations_without_expanding
   assert!(!serde_json::to_string(&responses)
     .unwrap()
     .contains("fixture-command-secret"));
+  let trace = responses
+    .iter()
+    .find_map(|response| match response {
+      PluginResponse::RegisterArtifact { artifact, .. } if artifact.name == "codex-run-trace" => {
+        Some(workspace.path().join(&artifact.path))
+      },
+      _ => None,
+    })
+    .expect("the sanitized execution registers its trace");
+  assert!(!fs::read_to_string(trace).unwrap().contains("--token="));
   assert!(manager.shutdown_all().await.into_iter().all(|result| result.is_ok()));
 }

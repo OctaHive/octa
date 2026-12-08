@@ -152,7 +152,7 @@ def run_runner(
 
 
 def run_private_command_activity(root: Path, runner: Path, plugins: Path, fixture: Path) -> list[dict]:
-    """Real runner events retain sanitized invocations without expanding public facts."""
+    """Keep both runner command boundaries when credential-bearing text is masked."""
     secret = "fixture-command-secret"
     workspace = prepare_workspace(root, "command-activity", secret)
     codex = install_codex_fixture(fixture, root / "command-operator", "private-command-activity")
@@ -171,7 +171,7 @@ def run_private_command_activity(root: Path, runner: Path, plugins: Path, fixtur
     assert len(commands) == 2, "missing or duplicate command boundaries"
     assert [row["observation"]["phase"] for row in commands] == ["started", "completed"]
     for row in commands:
-        assert row["message"] == "pnpm test --token=*****\nnode scripts/check.mjs", "command text was not retained"
+        assert row["message"] == "*****", "credential-bearing command text was not masked"
         assert len(row["message_id"]) == 64
         public = json.dumps(row["observation"])
         assert all(value not in public for value in ["pnpm", "token", "protected-output-canary"])
@@ -180,6 +180,8 @@ def run_private_command_activity(root: Path, runner: Path, plugins: Path, fixtur
     assert commands[1]["observation"]["operation"]["exit_code"] == 17
     assert not any(row["message"] == "Codex is running a command" for row in progress)
     assert_records_are_sanitized(workspace, secret)
+    trace = next(path for path in record_files(workspace) if path.name == "trace.jsonl")
+    assert b"--token=" not in trace.read_bytes(), "credential marker escaped into the retained trace"
     return messages
 
 
