@@ -1,3 +1,10 @@
+## 0.11.4 - 2026-12-08
+
+### Fixed
+
+- Mask recognized credential markers and named credential fields before retaining Codex traces. This prevents a command that prints a credential example from causing Factory to reject its trace.
+- Redact affected fields in native JSON answers while preserving the structured result and ordinary command metadata.
+
 ## 0.11.3 - 2026-12-01
 
 ### Fixed
